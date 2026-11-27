@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SimWatch</title>
+<style>
+  :root { --bg:#f6f7f9; --fg:#1b1f24; --card:#fff; --mut:#667; --acc:#2563eb; --bad:#dc2626; --ok:#16a34a; --bd:#e3e6ea; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#111418; --fg:#e7e9ec; --card:#1a1e24; --mut:#9aa; --acc:#60a5fa; --bad:#f87171; --ok:#4ade80; --bd:#2a2f36; } }
+  body { margin:0; padding:16px; padding-top:calc(16px + env(safe-area-inset-top)); background:var(--bg); color:var(--fg); font:14px/1.45 system-ui, sans-serif; }
+  h1 { font-size:20px; margin:0 0 12px; }
+  .card { background:var(--card); border:1px solid var(--bd); border-radius:12px; padding:12px; margin-bottom:12px; }
+  .row { display:flex; gap:8px; flex-wrap:wrap; }
+  button { flex:1; min-width:90px; padding:10px; border:0; border-radius:10px; background:var(--acc); color:#fff; font-weight:600; }
+  button.sec { background:var(--bd); color:var(--fg); }
+  pre { white-space:pre-wrap; word-break:break-word; margin:0; font:12px/1.4 ui-monospace, monospace; }
+  .st { font-weight:700; } .run { color:var(--ok); } .stop { color:var(--bad); }
+  .ev-bad { color:var(--bad); }
+  .grid { display:grid; grid-template-columns:1fr 1fr; gap:8px; }
+  .k { color:var(--mut); font-size:12px; }
+</style>
+</head>
+<body>
+<h1>SimWatch</h1>
+<div class="card">
+  <div>Trạng thái: <span id="status" class="st">…</span></div>
+  <div class="row" style="margin-top:10px">
+    <button onclick="ctl('start')">Bật</button>
+    <button class="sec" onclick="ctl('stop')">Tắt</button>
+    <button class="sec" onclick="refresh()">Làm mới</button>
+  </div>
+</div>
+<div class="card"><div class="k">Hiện tại</div><div id="now" class="grid"></div></div>
+<div class="card"><div class="k">Tóm tắt</div><pre id="summary">…</pre></div>
+<div class="card"><div class="k">50 sự kiện gần nhất</div><pre id="events">…</pre></div>
+<div class="card">
+  <div class="row">
+    <button onclick="report()">Xuất báo cáo (.tar.gz)</button>
+    <button class="sec" onclick="if(confirm('Xoá toàn bộ log?')) ctl('clear')">Xoá log</button>
+  </div>
+  <pre id="msg" style="margin-top:8px"></pre>
+</div>
+<script>
+const SW = "MODDIR=/data/adb/modules/simwatch sh /data/adb/modules/simwatch/simwatch.sh";
+let n = 0;
+function run(cmd) {
+  return new Promise(res => {
+    if (typeof ksu === "undefined") return res({ out: "(không có ksu API)", code: -1 });
+    const cb = "cb_" + (n++);
+    window[cb] = (code, out, err) => { delete window[cb]; res({ code, out: out || err || "" }); };
+    ksu.exec(cmd, "{}", cb);
+  });
+}
+const esc = s => s.replace(/[&<>]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[c]));
+async function refresh() {
+  const st = (await run(SW + " status")).out.trim();
+  const el = document.getElementById("status");
+  el.textContent = st; el.className = "st " + (st.startsWith("running") ? "run" : "stop");
+  document.getElementById("summary").textContent = (await run(SW + " summary")).out;
+  const ev = (await run("tail -n 50 /sdcard/SimWatch/events.log 2>/dev/null")).out.trim().split("\n").reverse();
+  document.getElementById("events").innerHTML = ev.map(l => {
+    const p = l.split("|"); if (p.length < 3) return esc(l);
+    const bad = /PHONE_RESTART|MODEM_CRASH|SIM_STATE|OUT_OF_SERVICE|EMERGENCY|POWER_OFF/.test(l);
+    return `<span class="${bad ? "ev-bad" : ""}">${esc(p[1].slice(5) + " " + p[2] + " " + (p[3] || ""))}</span>`;
+  }).join("\n");
+  const cur = (await run("cat /data/adb/simwatch/cur.txt 2>/dev/null")).out.trim().split("\n");
+  document.getElementById("now").innerHTML = cur.filter(Boolean).map(l => {
+    const [slot, v, d, rat, op, ch, em, t, p1, p2, p3, lv] = l.split("|");
+    return `<div><b>SIM${+slot + 1}</b> ${esc(op)}<br>${esc(v)}/${esc(d)}<br>${esc(rat)} ch ${esc(ch)}<br>${esc(t)} ${esc(p1)} / ${esc(p2)} / ${esc(p3)} (lvl ${esc(lv)})</div>`;
+  }).join("");
+}
+async function ctl(a) { document.getElementById("msg").textContent = (await run(SW + " " + a)).out; refresh(); }
+async function report() {
+  document.getElementById("msg").textContent = "Đang đóng gói…";
+  document.getElementById("msg").textContent = "Đã lưu: " + (await run(SW + " report")).out;
+}
+refresh();
+</script>
+</body>
+</html>
