@@ -5,6 +5,7 @@ import zipfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 MOD = os.path.join(HERE, "module")
+BINARY = (".ttf", ".otf", ".woff", ".woff2", ".png", ".jpg", ".webp")  # không kiểm tra CRLF trong tệp nhị phân
 
 
 def version():
@@ -23,7 +24,7 @@ def main():
             for fn in sorted(files):
                 p = os.path.join(root, fn)
                 data = open(p, "rb").read()
-                if b"\r\n" in data:
+                if not fn.lower().endswith(BINARY) and b"\r\n" in data:
                     raise SystemExit(f"CRLF line endings in {p}: shell scripts would break on Android")
                 z.write(p, os.path.relpath(p, MOD).replace(os.sep, "/"))
     print(out)

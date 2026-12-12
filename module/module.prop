@@ -1,6 +1,6 @@
 id=simwatch
 name=SimWatch - SIM drop logger
-version=v1.3.2
-versionCode=7
+version=v1.4.0
+versionCode=9
 author=K40s
 description=Ghi log liên tục trạng thái SIM/sóng/modem/crash của com.android.phone để tìm nguyên nhân mất sóng SIM. Log tại /sdcard/SimWatch. Mở WebUI để xem tóm tắt.

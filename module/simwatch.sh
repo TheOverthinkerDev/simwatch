@@ -180,14 +180,25 @@ daemon() {
     restore_mask
     echo $$ > "$RUN/daemon.pid"
     mkdir -p "$OUT"
-    event START "interval=${INTERVAL}s rom=$(getprop ro.build.version.incremental) baseband=$(getprop gsm.version.baseband | cut -d, -f1)"
+    # Lần chạy trước còn ghi tới lúc nào, PID của phone khi đó, và máy có khởi động lại từ đó không.
+    # Phần tóm tắt dựa vào đây để không kéo dài một lần mất sóng qua quãng SimWatch không chạy.
+    prev_tick=""; prev_pid=""
+    [ -f "$RUN/last_tick" ] && read prev_tick prev_pid < "$RUN/last_tick"
+    boot_id=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)
+    old_boot=$(cat "$RUN/boot_id" 2>/dev/null)
+    if [ -z "$old_boot" ]; then boot=unknown; elif [ "$old_boot" = "$boot_id" ]; then boot=same; else boot=new; fi
+    echo "$boot_id" > "$RUN/boot_id"
+    event START "interval=${INTERVAL}s rom=$(getprop ro.build.version.incremental) baseband=$(getprop gsm.version.baseband | cut -d, -f1) prev_tick=${prev_tick:--} boot=$boot"
     ESOC=$(esoc_crash_path)
     p_pid=""; p_sim=""; p_air=""; p_modem=""; p_wake=""
     p_s0=""; p_s1=""; p_line0=""; p_line1=""
+    # cùng một lần khởi động máy: phone crash trong lúc SimWatch không chạy vẫn được ghi ở vòng lặp đầu
+    [ "$boot" = same ] && p_pid=$prev_pid
     while [ -f "$RUN/enabled" ]; do
         start_children
         ts=$(now_str); te=$(now_epoch)
         pid=$(pidof com.android.phone)
+        echo "$te $pid" > "$RUN/last_tick"
         sim=$(getprop gsm.sim.state | tr "," "+")   # không có dấu phẩy: CSV
         air=$(settings get global airplane_mode_on 2>/dev/null)
         modem=$( [ -n "$ESOC" ] && cat "$ESOC/crash_count" 2>/dev/null || echo -)
@@ -205,7 +216,13 @@ daemon() {
             cur="$v/$d"
             sig="$rat $st rsrp=$p1 rsrq=$p2 sinr=$p3 lvl=$lv ch=$ch"
             eval "prev=\$p_s$slot; prevline=\$p_line$slot"
-            if [ -n "$prev" ] && [ "$prev" != "$cur" ]; then
+            if [ -z "$prev" ]; then
+                # Mẫu đầu tiên sau khi daemon chạy: SIM đang không có sóng di động thì ghi lại,
+                # vì sẽ không có sự kiện "-> mất" nào cho lần này.
+                if [ "$v" != IN_SERVICE ] || [ "$st" = NONE ]; then
+                    event "SLOT${slot}_INIT" "SIM$((slot+1)) $cur | now: $sig | screen=$wake air=$air"
+                fi
+            elif [ "$prev" != "$cur" ]; then
                 event "SLOT${slot}_STATE" "SIM$((slot+1)) $prev -> $cur | now: $sig | before: $prevline | screen=$wake air=$air"
                 case "$cur" in
                     IN_SERVICE/*) ;;
@@ -261,31 +278,104 @@ daemon() {
     rm -f "$RUN/daemon.pid"
 }
 
-summary() {
+summary() { # [kv]: "kv" in ra dạng dòng khoá|giá trị cho WebUI (webroot/index.html), mặc định là văn bản cho người đọc
     E="$OUT/events.log"
-    [ -f "$E" ] || { echo "Chưa có dữ liệu."; return; }
-    awk -F'|' '
+    [ -f "$E" ] || { [ "$1" = kv ] && echo "v|1" || echo "Chưa có dữ liệu."; return; }
+    case "$(status)" in running*) run=1;; *) run=0;; esac
+    # Nguyên tắc: chỉ cộng thời gian SimWatch thực sự quan sát được.
+    # - Một lần mất sóng đang mở mà gặp STOP/START thì đóng ở thời điểm cuối cùng còn ghi
+    #   (STOP, prev_tick trong dòng START, hoặc sự kiện cuối trước START với log cũ).
+    # - Nếu sau START SIM vẫn mất (SLOTn_INIT, hoặc với log cũ: thấy "mất -> có" mà không thấy "có -> mất")
+    #   và quãng không ghi <= 15 phút thì nối vào lần mất đó, không đếm thành lần mới.
+    # - Thoại báo IN_SERVICE nhưng không có ô nào (RAT IWLAN, sigType NONE; hay gặp 10-20 giây giữa lúc mất
+    #   sóng khi máy đang nối Wi-Fi) chỉ là "có thể đã có sóng lại" (pend). Sự kiện kế tiếp quyết định:
+    #   đổi RAT sang mạng di động có tín hiệu -> có sóng lại thật; rớt tiếp mà trước đó vẫn không có
+    #   tín hiệu -> vẫn là lần mất cũ.
+    # - POWER_OFF (chế độ máy bay) không tính là mất sóng.
+    awk -F'|' -v now="$(now_epoch)" -v running="$run" -v mode="$1" '
     function fmt(s){ return (s>=60? int(s/60) "m" (s%60) "s" : s "s") }
-    $3=="START" && first=="" { first=$2 }
+    function insvc(vstate, sigfield,   n) {   # sigfield = " now: RAT SIGTYPE rsrp=..."
+        if (vstate != "IN_SERVICE") return 0
+        split(sigfield, n, " ")
+        return !(n[3] == "NONE" && (n[2] == "IWLAN" || n[2] == "Unknown"))
+    }
+    function open_down(slot, t, ts, how, text,   cause, dn) {
+        down[slot] = t
+        if (how != "new" && cutrun[slot] == nstart && t - cuttime[slot] <= 900) { dopen[slot, drops[slot]] = 1; return }   # nối tiếp lần bị cắt ngang
+        drops[slot]++; seg[slot] = 0; segnote[slot] = ""
+        cause = (how == "new" && lastpr != "" && t - lastpr <= 45) ? "phone_crash" : "radio"
+        dc[slot, cause]++
+        dlbase[slot] = ts " [" cause "] " text (how != "new" ? " [đang mất sẵn khi SimWatch bắt đầu ghi]" : "")
+        dl[slot, drops[slot]] = dlbase[slot]
+        # cho đầu ra kv: lúc bắt đầu, nguyên nhân, tín hiệu ngay trước khi mất (sigctx do nơi gọi đặt)
+        dn = drops[slot]; dt0[slot, dn] = t; dcz[slot, dn] = cause; dinit[slot, dn] = (how != "new")
+        dopen[slot, dn] = 1; dsec[slot, dn] = 0; dnote[slot, dn] = ""; dsig[slot, dn] = sigctx
+    }
+    function close_down(slot, t, note, nextrun,   d) {
+        d = t - down[slot]; if (d < 0) d = 0
+        seg[slot] += d; tot[slot] += d
+        if (seg[slot] > mx[slot]) mx[slot] = seg[slot]
+        if (note != "") { segnote[slot] = note; cutrun[slot] = nextrun; cuttime[slot] = t }
+        dl[slot, drops[slot]] = dlbase[slot] "  (mất " (segnote[slot] != "" ? "ít nhất " fmt(seg[slot]) ", " segnote[slot] : fmt(seg[slot])) ")"
+        dsec[slot, drops[slot]] = seg[slot]; dnote[slot, drops[slot]] = segnote[slot]; dopen[slot, drops[slot]] = 0
+        delete down[slot]; delete pend[slot]
+    }
+    first=="" { first=$2; firstt=$1 }
+    $3=="START" {
+        nstart++
+        isboot = ($4 ~ /boot=new/)
+        if ($4 ~ /boot=/) hasboot = 1
+        if (isboot) boots++
+        seen = lastt
+        if (match($4, /prev_tick=[0-9]+/)) { v = substr($4, RSTART+10, RLENGTH-10) + 0; if (v > seen && v <= $1) seen = v }
+        for (s = 0; s < 2; s++) if (s in down) close_down(s, (s in pend) ? pend[s] : seen, (isboot ? "máy" : "SimWatch") " khởi động lại giữa chừng", nstart)
+        for (k in imsdown) delete imsdown[k]
+        laststart = $1; laststart_s = $2
+    }
+    $3=="STOP" { for (s = 0; s < 2; s++) if (s in down) close_down(s, (s in pend) ? pend[s] : $1, "SimWatch bị tắt giữa chừng", nstart + 1) }
     $3=="PHONE_RESTART" { pr++; lastpr=$1; prt[pr]=$2 }
     $3=="MODEM_CRASH" { mc++ }
     $3=="SIM_STATE" { ss++; sst[ss]=$2 " " $4 }
-    $3 ~ /^SLOT[01]_STATE$/ {
+    $3 ~ /^SLOT[01]_INIT$/ {
         slot = substr($3,5,1)
-        split($4, a, " "); split(a[4], b, "/")  # a[2]=old a[4]=new
-        newv = b[1]
-        if (newv != "IN_SERVICE" && !(slot in down)) {
-            down[slot]=$1; drops[slot]++
-            cause = ($1 - lastpr <= 45 && lastpr != "") ? "phone_crash" : "radio"
-            dc[slot, cause]++
-            dl[slot, drops[slot]] = $2 " [" cause "] " $4
-        } else if (newv == "IN_SERVICE" && (slot in down)) {
-            d = $1 - down[slot]; tot[slot]+=d; if (d>mx[slot]) mx[slot]=d
-            dl[slot, drops[slot]] = dl[slot, drops[slot]] "  (mất " fmt(d) ")"
-            delete down[slot]
+        split($4, a, " "); split(a[2], b, "/")
+        if (b[1] != "POWER_OFF" && !insvc(b[1], $5) && !(slot in down)) {
+            sigctx = $5
+            open_down(slot, $1, $2, "init", $4)
+            if (b[1] == "IN_SERVICE") pend[slot] = $1
         }
     }
-    $3 ~ /^SLOT[01]_RAT$/ { rc[substr($3,5,1)]++ }
+    $3 ~ /^SLOT[01]_STATE$/ {
+        slot = substr($3,5,1)
+        split($4, a, " "); split(a[2], o, "/"); split(a[4], b, "/")  # a[2]=old a[4]=new
+        if (b[1] == "POWER_OFF") {
+            if (slot in down) close_down(slot, (slot in pend) ? pend[slot] : $1, "", 0)
+        } else {
+            # log cũ không có SLOTn_INIT: SIM đã mất từ lúc SimWatch bắt đầu ghi
+            if (!(slot in down) && o[1] != "IN_SERVICE" && o[1] != "POWER_OFF" && laststart != "") {
+                sigctx = ""
+                open_down(slot, laststart, laststart_s, "init", "SIM" (slot+1) " " a[2] " ")
+            }
+            sigctx = $6   # " before: RAT SIGTYPE ...": ô mà SIM đang bám ngay trước khi rớt
+            if (insvc(b[1], $5)) {
+                if (slot in down) close_down(slot, $1, "", 0)
+            } else if (b[1] == "IN_SERVICE") {
+                if ((slot in down) && !(slot in pend)) pend[slot] = $1
+            } else if (slot in down) {
+                if (slot in pend) {
+                    split($6, sg, " ")   # " before: RAT SIGTYPE ...": mẫu ngay trước lần rớt này
+                    if (sg[3] != "NONE" && sg[3] != "") { close_down(slot, pend[slot], "", 0); open_down(slot, $1, $2, "new", $4) }
+                    else delete pend[slot]
+                } else if (o[1] == "IN_SERVICE") {
+                    close_down(slot, down[slot], "không ghi được lúc có sóng lại", 0); open_down(slot, $1, $2, "new", $4)
+                }
+            } else open_down(slot, $1, $2, "new", $4)
+        }
+    }
+    $3 ~ /^SLOT[01]_RAT$/ {
+        slot = substr($3,5,1); rc[slot]++
+        if (slot in pend) { split($5, sg, " "); if (sg[2] != "NONE" && sg[2] != "") close_down(slot, $1, "", 0) }   # " RAT SIGTYPE ...": có tín hiệu ô thật
+    }
     $3=="RESCAN" { rs++; lastrs=$1 }
     $3 ~ /^IMS[01]_UNREG$/ { k=substr($3,4,1)
         if (!(k in imsdown)) { imsdown[k]=$1; imsn[k]++ }
@@ -295,10 +385,48 @@ summary() {
         if ($4 ~ /Wi-Fi/) wifi[k]++ }
     $3 ~ /^IMS[01]_RECOVERY$/ { rec[substr($3,4,1)]++ }
     $3 ~ /^VOPS[01]$/ && $4 ~ /false/ { vops[substr($3,5,1)]++ }
-    $3=="START" { for (k in imsdown) delete imsdown[k] }
     $3 ~ /^SLOT0_STATE$/ && $4 ~ /-> IN_SERVICE/ && lastrs != "" && $1 - lastrs <= 60 { rsok++; lastrs="" }
+    { if ($1 + 0 > 0) lastt = $1 + 0 }
     END {
+        for (s = 0; s < 2; s++) if (s in down) {
+            if (running) {
+                d = now - down[s]; if (d < 0) d = 0
+                seg[s] += d; tot[s] += d; if (seg[s] > mx[s]) mx[s] = seg[s]
+                dl[s, drops[s]] = dlbase[s] "  (đang mất, đã " fmt(seg[s]) ")"
+                dsec[s, drops[s]] = seg[s]
+            } else close_down(s, (s in pend) ? pend[s] : lastt, "SimWatch đang tắt", 0)
+        }
+        if (mode == "kv") {
+            # Định dạng cho WebUI. Đổi thứ tự hay ý nghĩa cột thì sửa cả parseKv trong webroot/index.html.
+            #   since|chuỗi thời gian|epoch      now|epoch|đang chạy 0/1
+            #   sys|máy khởi động lại (- nếu log chưa có thông tin)|phone restart|modem crash|SIM state|rescan|rescan có sóng lại
+            #   sim|slot|số lần mất|do phone crash|do sóng|tổng giây|lâu nhất giây|đổi RAT|IMS mất đăng ký|IMS tổng giây|IMS lâu nhất|IMS đang mất 0/1|MIUI khôi phục|VoPS=false|IMS qua Wi-Fi|mã SIP
+            #   drop|slot|epoch bắt đầu|nguyên nhân|giây|cờ (o=đang mất, i=mất sẵn lúc bắt đầu ghi, c=bị cắt: ít nhất)|RAT|loại tín hiệu|rsrp|kênh|ghi chú
+            print "v|1"
+            print "since|" first "|" firstt
+            print "now|" now "|" running
+            print "sys|" (hasboot ? boots+0 : "-") "|" pr+0 "|" mc+0 "|" ss+0 "|" rs+0 "|" rsok+0
+            for (s=0; s<2; s++) {
+                ks = s ""
+                codes = ""; for (x in sip) { split(x, kk, SUBSEP); if (kk[1]==ks) codes = codes " " kk[2] "x" sip[x] }
+                print "sim|" s "|" drops[s]+0 "|" dc[s,"phone_crash"]+0 "|" dc[s,"radio"]+0 "|" tot[s]+0 "|" mx[s]+0 "|" rc[s]+0 "|" imsn[ks]+0 "|" imstot[ks]+0 "|" imsmx[ks]+0 \
+                      "|" ((ks in imsdown) ? 1 : 0) "|" rec[ks]+0 "|" vops[ks]+0 "|" wifi[ks]+0 "|" substr(codes, 2)
+                n = drops[s]; st = (n > 40 ? n - 39 : 1)
+                for (i=st; i<=n; i++) {
+                    cx = dsig[s, i]; rsrp = ""; chan = ""; sg[2] = ""; sg[3] = ""
+                    if (cx != "") {
+                        split(cx, sg, " ")
+                        if (match(cx, /rsrp=-?[0-9]+/)) rsrp = substr(cx, RSTART+5, RLENGTH-5)
+                        if (match(cx, /ch=-?[0-9]+/)) chan = substr(cx, RSTART+3, RLENGTH-3)
+                    }
+                    print "drop|" s "|" dt0[s,i] "|" dcz[s,i] "|" dsec[s,i]+0 "|" (dopen[s,i] ? "o" : "") (dinit[s,i] ? "i" : "") (dnote[s,i] != "" ? "c" : "") \
+                          "|" sg[2] "|" sg[3] "|" rsrp "|" chan "|" dnote[s,i]
+                }
+            }
+            exit
+        }
         print "=== SimWatch tóm tắt (từ " first ") ==="
+        if (hasboot) print "Máy khởi động lại (từ v1.3.3):   " boots+0 " lần"
         print "com.android.phone khởi động lại: " pr+0 " lần"
         print "Modem (esoc) crash:             " mc+0 " lần"
         print "Thay đổi trạng thái thẻ SIM:    " ss+0 " lần"
@@ -307,7 +435,7 @@ summary() {
             print ""
             print "--- SIM" s+1 " ---"
             print "Số lần mất sóng: " drops[s]+0 "  (do phone crash: " dc[s,"phone_crash"]+0 ", do sóng/modem: " dc[s,"radio"]+0 ")"
-            print "Tổng thời gian mất: " fmt(tot[s]+0) ", lâu nhất: " fmt(mx[s]+0)
+            print "Tổng thời gian mất: " fmt(tot[s]+0) ", lâu nhất: " fmt(mx[s]+0) "  (chỉ tính lúc SimWatch đang ghi)"
             print "Đổi công nghệ mạng (RAT): " rc[s]+0 " lần"
             ks = s ""
             codes = ""; for (x in sip) { split(x, kk, SUBSEP); if (kk[1]==ks) codes = codes " " kk[2] "x" sip[x] }
@@ -320,6 +448,36 @@ summary() {
         }
         if (ss) { print ""; print "--- SIM state ---"; for (i=(ss>10?ss-9:1); i<=ss; i++) print "  " sst[i] }
     }' "$E"
+}
+
+day() { # [YYYYMMDD] -> mỗi SIM một dòng "day|slot|YYYYMMDD|ghi:mất,ghi:mất,..." cho WebUI:
+        # 48 ô 30 phút trong ngày, mỗi ô là số giây có ghi log và số giây mất sóng trong ô đó
+    d=${1:-$(date +%Y%m%d)}
+    case "$d" in [0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]) ;; *) echo "day|-||"; return 1;; esac
+    f="$OUT/state_$d.csv"
+    [ -f "$f" ] || { echo "day|-|$d|"; return; }
+    awk -F, -v d="$d" '
+    NR > 1 && ($3 == "0" || $3 == "1") && $1 + 0 > 0 {
+        s = $3
+        if (s in prev) {
+            dt = $1 - prev[s]
+            if (dt > 0 && dt <= 60) {   # khoảng giữa hai mẫu liền nhau tính theo trạng thái của mẫu trước; xa hơn 60 giây là không ghi
+                cov[s, pb[s]] += dt
+                if (po[s]) out[s, pb[s]] += dt
+            }
+        }
+        prev[s] = $1
+        pb[s] = int((substr($2, 12, 2) * 60 + substr($2, 15, 2)) / 30)
+        # cùng định nghĩa "mất sóng" với summary: không tính chế độ máy bay; IN_SERVICE mà không có ô nào thì vẫn là mất
+        po[s] = ($17 != "1" && $4 != "POWER_OFF" && ($4 != "IN_SERVICE" || ($10 == "NONE" && ($6 == "IWLAN" || $6 == "Unknown"))))
+    }
+    END {
+        for (s = 0; s < 2; s++) {
+            line = ""
+            for (b = 0; b < 48; b++) line = line (b ? "," : "") (cov[s, b] + 0) ":" (out[s, b] + 0)
+            print "day|" s "|" d "|" line
+        }
+    }' "$f"
 }
 
 report() {
@@ -354,10 +512,11 @@ case "$1" in
         stop_children; rm -f "$RUN/daemon.pid"
         event STOP "manual"
         status ;;
-    restart) "$0" stop >/dev/null; sleep 1; "$0" start ;;
+    restart) sh "$0" stop >/dev/null; sleep 1; sh "$0" start ;;   # sh: trong module gộp tệp này không có quyền chạy
     status) status ;;
-    summary) summary ;;
+    summary) summary "$2" ;;
+    day) day "$2" ;;
     report) report ;;
-    clear) "$0" stop >/dev/null; rm -rf "$OUT"; echo cleared ;;
-    *) echo "usage: $0 start|stop|restart|status|summary|report|clear" ;;
+    clear) sh "$0" stop >/dev/null; rm -rf "$OUT"; echo cleared ;;
+    *) echo "usage: $0 start|stop|restart|status|summary [kv]|day [YYYYMMDD]|report|clear" ;;
 esac

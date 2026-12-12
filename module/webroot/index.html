@@ -2,79 +2,406 @@
 <html lang="vi">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>SimWatch</title>
-<style>
-  :root { --bg:#f6f7f9; --fg:#1b1f24; --card:#fff; --mut:#667; --acc:#2563eb; --bad:#dc2626; --ok:#16a34a; --bd:#e3e6ea; }
-  @media (prefers-color-scheme: dark) { :root { --bg:#111418; --fg:#e7e9ec; --card:#1a1e24; --mut:#9aa; --acc:#60a5fa; --bad:#f87171; --ok:#4ade80; --bd:#2a2f36; } }
-  body { margin:0; padding:16px; padding-top:calc(16px + env(safe-area-inset-top)); background:var(--bg); color:var(--fg); font:14px/1.45 system-ui, sans-serif; }
-  h1 { font-size:20px; margin:0 0 12px; }
-  .card { background:var(--card); border:1px solid var(--bd); border-radius:12px; padding:12px; margin-bottom:12px; }
-  .row { display:flex; gap:8px; flex-wrap:wrap; }
-  button { flex:1; min-width:90px; padding:10px; border:0; border-radius:10px; background:var(--acc); color:#fff; font-weight:600; }
-  button.sec { background:var(--bd); color:var(--fg); }
-  pre { white-space:pre-wrap; word-break:break-word; margin:0; font:12px/1.4 ui-monospace, monospace; }
-  .st { font-weight:700; } .run { color:var(--ok); } .stop { color:var(--bad); }
-  .ev-bad { color:var(--bad); }
-  .grid { display:grid; grid-template-columns:1fr 1fr; gap:8px; }
-  .k { color:var(--mut); font-size:12px; }
-</style>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#f7f9fa" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0d1316" media="(prefers-color-scheme: dark)">
+<title>SimWatch: nhật ký sóng của hai SIM</title>
+<link rel="stylesheet" href="ui.css">
 </head>
 <body>
-<h1>SimWatch</h1>
-<div class="card">
-  <div>Trạng thái: <span id="status" class="st">…</span></div>
-  <div class="row" style="margin-top:10px">
-    <button onclick="ctl('start')">Bật</button>
-    <button class="sec" onclick="ctl('stop')">Tắt</button>
-    <button class="sec" onclick="refresh()">Làm mới</button>
+<main class="page enter">
+  <header class="head">
+    <a class="link" id="back" href="index.html" hidden></a>
+    <div class="head__top">
+      <h1>SimWatch</h1>
+      <span><label class="switch-label" for="power">Ghi log</label><input class="switch" type="checkbox" role="switch" id="power" disabled></span>
+    </div>
+    <p class="status is-wait" id="state" role="status">Đang đọc trạng thái</p>
+  </header>
+
+  <section class="section" aria-labelledby="h-now">
+    <div class="section__head"><h2 id="h-now">Sóng hiện tại</h2><button class="link" id="refresh" type="button"></button></div>
+    <div class="panel" id="now"><div class="row"><p class="msg">Chưa có mẫu nào.</p></div></div>
+  </section>
+
+  <div class="seg" id="simpick" style="--n:2" role="group" aria-label="Chọn SIM cho các phần bên dưới">
+    <button type="button" aria-pressed="true">SIM1</button><button type="button" aria-pressed="false">SIM2</button>
   </div>
-</div>
-<div class="card"><div class="k">Hiện tại</div><div id="now" class="grid"></div></div>
-<div class="card"><div class="k">Tóm tắt</div><pre id="summary">…</pre></div>
-<div class="card"><div class="k">50 sự kiện gần nhất</div><pre id="events">…</pre></div>
-<div class="card">
-  <div class="row">
-    <button onclick="report()">Xuất báo cáo (.tar.gz)</button>
-    <button class="sec" onclick="if(confirm('Xoá toàn bộ log?')) ctl('clear')">Xoá log</button>
-  </div>
-  <pre id="msg" style="margin-top:8px"></pre>
-</div>
+
+  <section class="section" aria-labelledby="h-day">
+    <div class="section__head"><h2 id="h-day">Mất sóng theo giờ</h2></div>
+    <div class="panel"><div class="panel__pad">
+      <div class="pager">
+        <button type="button" id="dprev" aria-label="Ngày trước" disabled></button>
+        <span class="pager__label" id="dlabel">Hôm nay</span>
+        <button type="button" id="dnext" aria-label="Ngày sau" disabled></button>
+      </div>
+      <p class="msg" id="dayread" role="status">Chưa có dữ liệu.</p>
+      <div class="daychart" id="daychart" tabindex="0" role="group" aria-label="Biểu đồ 48 cột, mỗi cột 30 phút. Dùng phím mũi tên trái phải để xem từng cột." aria-describedby="dayread">
+        <div class="daychart__scale">30 phút</div>
+        <div class="daychart__plot" id="dplot"></div>
+        <div class="daychart__cov" id="dcov"></div>
+        <div class="daychart__axis"><span style="left:0">0h</span><span style="left:25%">6h</span><span style="left:50%">12h</span><span style="left:75%">18h</span><span style="left:100%">24h</span></div>
+      </div>
+      <div class="legend"><span class="key">Phút mất sóng mỗi 30 phút</span><span class="key is-cov">Có ghi log</span></div>
+    </div></div>
+  </section>
+
+  <section class="section" aria-labelledby="h-sum">
+    <div class="section__head"><h2 id="h-sum">Từ khi bắt đầu ghi</h2><span class="meta" id="since"></span></div>
+    <div class="panel"><div class="panel__pad" id="sum"><p class="msg">Chưa có dữ liệu.</p></div></div>
+  </section>
+
+  <section class="section" aria-labelledby="h-drops">
+    <div class="section__head"><h2 id="h-drops">Các lần mất sóng gần đây</h2></div>
+    <div class="panel"><div class="panel__pad">
+      <div class="list" id="drops"><p class="msg">Chưa có dữ liệu.</p></div>
+      <button class="link" id="more" type="button" hidden><span>Xem các lần cũ hơn</span></button>
+    </div></div>
+  </section>
+
+  <section class="section" id="sec-sys" aria-labelledby="h-sys" hidden>
+    <div class="section__head"><h2 id="h-sys">Máy và modem</h2></div>
+    <div class="panel"><div class="panel__pad"><div class="stats is-2" id="sys"></div></div></div>
+  </section>
+
+  <section class="section" aria-labelledby="h-ev">
+    <div class="section__head"><h2 id="h-ev">Nhật ký sự kiện</h2></div>
+    <div class="seg" id="evpick" style="--n:3" role="group" aria-label="Lọc sự kiện">
+      <button type="button" data-k="loss" aria-pressed="true">Mất sóng</button><button type="button" data-k="ims" aria-pressed="false">IMS</button><button type="button" data-k="all" aria-pressed="false">Tất cả</button>
+    </div>
+    <div class="panel"><div class="panel__pad">
+      <div class="list" id="events"><p class="msg">Chưa có dữ liệu.</p></div>
+      <button class="link" id="evmore" type="button" hidden><span>Xem các sự kiện cũ hơn</span></button>
+    </div></div>
+  </section>
+
+  <section class="section" aria-labelledby="h-files">
+    <div class="section__head"><h2 id="h-files">Tệp log</h2></div>
+    <div class="panel"><div class="panel__pad">
+      <p class="row__desc">Log nằm ở <code>/sdcard/SimWatch</code>. Báo cáo gói toàn bộ thư mục đó thành một tệp <code>.tar.gz</code> trong <code>/sdcard/Download</code>.</p>
+      <button class="btn btn--secondary" id="report" type="button">Xuất báo cáo</button>
+      <div id="clearbox"></div>
+      <p class="msg" id="msg" role="status" hidden></p>
+    </div></div>
+  </section>
+</main>
+<script src="ui.js"></script>
 <script>
+const { run, batch, $, esc, pad, dur, durParts, ago, hm, dm, confirmAction, ICON } = K40;
 const SW = "MODDIR=/data/adb/modules/simwatch sh /data/adb/modules/simwatch/simwatch.sh";
-let n = 0;
-function run(cmd) {
-  return new Promise(res => {
-    if (typeof ksu === "undefined") return res({ out: "(không có ksu API)", code: -1 });
-    const cb = "cb_" + (n++);
-    window[cb] = (code, out, err) => { delete window[cb]; res({ code, out: out || err || "" }); };
-    ksu.exec(cmd, "{}", cb);
+const RUN = "/data/adb/simwatch", OUT = "/sdcard/SimWatch";
+const S = { sim: 0, ev: "loss", running: false, ops: ["", ""], days: [], day: null, dayData: null, kv: null, events: [], pick: -1, more: false, evMore: false, skew: 0 };
+
+// Kênh (EARFCN / UARFCN) -> băng
+const LTE = [[0, 599, 1], [600, 1199, 2], [1200, 1949, 3], [1950, 2399, 4], [2400, 2649, 5], [2750, 3449, 7], [3450, 3799, 8], [6150, 6449, 20], [9210, 9659, 28], [37750, 38249, 38], [38250, 38649, 39], [38650, 39649, 40], [39650, 41589, 41]];
+const UMTS = [[10562, 10838, 1], [9662, 9938, 2], [4357, 4458, 5], [2937, 3088, 8]];
+function band(type, ch) {
+  if (ch == null || !(ch >= 0) || ch >= 2147483647) return "";
+  const t = type === "LTE" ? LTE : type === "WCDMA" ? UMTS : null;
+  const b = t && t.find(r => ch >= r[0] && ch <= r[1]);
+  return b ? "B" + b[2] : "";
+}
+const minus = v => String(v).replace("-", "−");
+// "LTE B8 · kênh 3725"
+function cellText(type, rat, ch, withCh) {
+  const tech = type && type !== "NONE" ? type : (rat || "");
+  if (!tech || tech === "Unknown") return "";
+  const b = band(tech, ch), known = ch != null && ch >= 0 && ch < 2147483647;
+  return [tech + (b ? " " + b : ""), withCh && known ? "kênh " + ch : ""].filter(Boolean).join(" · ");
+}
+const devNow = () => Date.now() / 1000 + S.skew;
+const dayKey = d => d.getFullYear() + pad(d.getMonth() + 1) + pad(d.getDate());
+function dayName(d) {
+  const k = dayKey(d), now = new Date(devNow() * 1000);
+  if (k === dayKey(now)) return "Hôm nay";
+  if (k === dayKey(new Date(now.getTime() - 864e5))) return "Hôm qua";
+  return dm(d);
+}
+
+/* ---------- Sóng hiện tại ---------- */
+function simState(v, rat, type, em) {
+  if (v === "POWER_OFF") return ["is-off", "Tắt sóng"];
+  if (em === "true") return ["is-bad", "Chỉ gọi khẩn cấp"];
+  if (v !== "IN_SERVICE" || (type === "NONE" && (rat === "IWLAN" || rat === "Unknown"))) return ["is-bad", "Mất sóng"];
+  return ["", "Có sóng"];
+}
+function renderNow(text) {
+  const lines = text.split("\n").filter(l => /^[01]\|/.test(l));
+  if (!lines.length) { $("#now").innerHTML = '<div class="row"><p class="msg">Chưa có mẫu nào. Bật SimWatch để bắt đầu ghi.</p></div>'; return; }
+  $("#now").innerHTML = lines.map(l => {
+    const [slot, v, d, rat, op, ch, em, type, p1, p2, p3, lv] = l.split("|");
+    S.ops[+slot] = op;
+    const [cls, label] = simState(v, rat, type, em), ok = cls === "";
+    const lvl = ok ? Math.max(0, Math.min(4, +lv || 0)) : 0;
+    const bars = [1, 2, 3, 4].map(i => `<i${i <= lvl ? ' class="is-on"' : ""}></i>`).join("");
+    const where = cellText(type, rat, +ch, true) + (rat === "IWLAN" && type !== "NONE" ? " · dữ liệu qua Wi-Fi" : "") + (ok && d !== "IN_SERVICE" ? " · chưa có dữ liệu" : "");
+    const num = (val, unit, name) => /^-?\d+$/.test(val) ? `<div class="stat"><span class="stat__value">${minus(val)}<small>${unit}</small></span><span class="stat__label">${name}</span></div>` : "";
+    const stats = type === "LTE" || type === "NR" ? num(p1, "dBm", "RSRP") + num(p2, "dB", "RSRQ") + num(p3, "dB", "SINR") : type === "WCDMA" ? num(p1, "dBm", "RSCP") : type !== "NONE" ? num(p1, "dBm", "Cường độ") : "";
+    return `<div class="row">
+      <div class="row__head"><span><h3>SIM${+slot + 1}</h3><span class="soft">${esc(op)}</span></span><span class="bars" role="img" aria-label="Mức sóng ${lvl} trên 4">${bars}</span></div>
+      <div class="row__line"><span class="status ${cls}">${label}</span><span class="meta mono">${esc(where)}</span></div>
+      ${stats ? `<div class="stats">${stats}</div>` : ""}
+    </div>`;
+  }).join("");
+  [...$("#simpick").children].forEach((b, i) => { b.textContent = "SIM" + (i + 1) + (S.ops[i] ? " · " + S.ops[i] : ""); });
+}
+function renderState(status, tick) {
+  S.running = /^running/.test(status);
+  const el = $("#state"), sw = $("#power");
+  sw.disabled = false; sw.checked = S.running;
+  if (!S.running) { el.className = "status is-off"; el.textContent = "Đã tắt, không ghi log"; return; }
+  const t = +(tick.split(" ")[0] || 0);
+  el.className = "status";
+  el.textContent = "Đang ghi" + (t ? " · mẫu gần nhất " + ago(devNow() - t) : "");
+}
+async function loadNow() {
+  const r = await batch({ status: SW + " status", cur: `cat ${RUN}/cur.txt 2>/dev/null`, tick: `cat ${RUN}/last_tick 2>/dev/null`, now: "date +%s" });
+  if (!r.ok) { const el = $("#state"); el.className = "status is-bad"; el.textContent = "Không gọi được ksu.exec. Mở trang này trong trình quản lý KernelSU."; return false; }
+  if (+r.now) S.skew = +r.now - Date.now() / 1000;
+  renderState(r.status, r.tick);
+  renderNow(r.cur);
+  return true;
+}
+
+/* ---------- Biểu đồ ngày ---------- */
+function renderDay() {
+  const plot = $("#dplot"), cov = $("#dcov"), data = S.dayData && S.dayData[S.sim];
+  const i = S.days.indexOf(S.day);
+  $("#dprev").disabled = i <= 0; $("#dnext").disabled = i < 0 || i >= S.days.length - 1;
+  if (S.day) $("#dlabel").textContent = dayName(new Date(+S.day.slice(0, 4), +S.day.slice(4, 6) - 1, +S.day.slice(6, 8)));
+  if (!data) { plot.innerHTML = cov.innerHTML = ""; $("#dayread").textContent = "Không có log của ngày này."; return; }
+  plot.innerHTML = data.map((b, k) => {
+    const h = b.out > 0 ? Math.max(3, Math.min(100, b.out / 18)) : 0;
+    return `<div class="daychart__col${k === S.pick ? " is-picked" : ""}">${h ? `<b style="height:${h.toFixed(1)}%"></b>` : ""}</div>`;
+  }).join("");
+  cov.innerHTML = data.map(b => `<i style="opacity:${Math.min(1, b.cov / 1800).toFixed(2)}"></i>`).join("");
+  readDay();
+}
+function readDay() {
+  const data = S.dayData && S.dayData[S.sim];
+  if (!data) return;
+  const k = S.pick, el = $("#dayread");
+  if (k >= 0 && data[k]) {
+    const b = data[k], from = pad(Math.floor(k / 2)) + ":" + (k % 2 ? "30" : "00"), to = pad(Math.floor((k + 1) / 2)) + ":" + ((k + 1) % 2 ? "30" : "00");
+    el.textContent = `${from} đến ${to}: ` + (b.cov < 30 ? "không ghi log." : (b.out > 0 ? "mất sóng " + dur(Math.min(b.out, 1800)) : "không mất sóng") + ", ghi log được " + dur(Math.min(b.cov, 1800)) + ".");
+    return;
+  }
+  const out = data.reduce((a, b) => a + b.out, 0), c = data.reduce((a, b) => a + b.cov, 0);
+  el.textContent = c < 30 ? "Không ghi được mẫu nào trong ngày này." : (out > 0 ? "Mất sóng " + dur(out) : "Không mất sóng") + " trong " + dur(c) + " có ghi log.";
+}
+function pickCol(k) {
+  k = Math.max(-1, Math.min(47, k));
+  if (k === S.pick) return;
+  const cols = $("#dplot").children;
+  if (cols[S.pick]) cols[S.pick].classList.remove("is-picked");
+  if (cols[k]) cols[k].classList.add("is-picked");
+  S.pick = k; readDay();
+}
+async function loadDay() {
+  if (!S.day) { S.dayData = null; renderDay(); return; }
+  const r = await run(`${SW} day ${S.day}`);
+  const d = {};
+  for (const l of r.out.split("\n")) {
+    const f = l.split("|");
+    if (f[0] === "day" && /^[01]$/.test(f[1]) && f[3]) d[+f[1]] = f[3].split(",").map(x => { const [c, o] = x.split(":"); return { cov: +c || 0, out: +o || 0 }; });
+  }
+  S.dayData = d[0] || d[1] ? d : null; S.pick = -1;
+  renderDay();
+}
+
+/* ---------- Tóm tắt (simwatch.sh summary kv) ---------- */
+function parseKv(text) {
+  const kv = { since: null, sys: null, sims: [{ list: [] }, { list: [] }] };
+  for (const line of text.split("\n")) {
+    const f = line.split("|"), s = kv.sims[+f[1]];
+    if (f[0] === "since") kv.since = { text: f[1], t: +f[2] };
+    else if (f[0] === "sys") kv.sys = { boots: f[1] === "-" ? null : +f[1], phone: +f[2], modem: +f[3], simstate: +f[4], rescan: +f[5], rescanOk: +f[6] };
+    else if (f[0] === "sim" && s) Object.assign(s, { drops: +f[2], crash: +f[3], total: +f[5], longest: +f[6], rat: +f[7], imsN: +f[8], imsTotal: +f[9], imsLongest: +f[10], imsDown: f[11] === "1", recovery: +f[12], vops: +f[13], wifi: +f[14], sip: f[15] || "" });
+    else if (f[0] === "drop" && s) s.list.push({ t: +f[2], cause: f[3], sec: +f[4], flags: f[5] || "", rat: f[6], type: f[7], rsrp: f[8], ch: f[9] === "" ? null : +f[9], note: f.slice(10).join("|") });
+  }
+  return kv;
+}
+const stat = (value, unit, label) => `<div class="stat"><span class="stat__value">${value}${unit ? `<small>${unit}</small>` : ""}</span><span class="stat__label">${label}</span></div>`;
+function renderSum() {
+  const kv = S.kv, s = kv && kv.sims[S.sim];
+  if (!kv || !kv.since || !s || s.drops == null) {
+    $("#since").textContent = "";
+    $("#sum").innerHTML = $("#drops").innerHTML = '<p class="msg">Chưa có dữ liệu.</p>'; $("#more").hidden = true; $("#sec-sys").hidden = true; return;
+  }
+  const d0 = new Date(kv.since.t * 1000);
+  $("#since").textContent = "từ " + dm(d0) + " " + hm(d0);
+  const [tv, tu] = durParts(s.total), [lv, lu] = durParts(s.longest);
+  const rows = [
+    ["Đổi công nghệ mạng (RAT)", s.rat + " lần"],
+    ["IMS/VoLTE mất đăng ký", s.imsN + " lần" + (s.imsDown ? ", đang mất" : "")],
+    s.imsN ? ["Tổng thời gian mất IMS", dur(s.imsTotal)] : null,
+    s.imsN ? ["Lần mất IMS lâu nhất", dur(s.imsLongest)] : null,
+    s.vops ? ["Mạng báo VoPS=false", s.vops + " lần"] : null,
+    s.recovery ? ["MIUI tự bật lại VoLTE", s.recovery + " lần"] : null,
+    s.wifi ? ["IMS đăng ký qua Wi-Fi", s.wifi + " lần"] : null,
+    s.sip ? ["Mã SIP mạng trả về", esc(s.sip.replace(/x/g, " × ").replace(/ (?=\d+ ×)/g, ", "))] : null,
+    s.crash ? ["Mất sóng do com.android.phone crash", s.crash + " lần"] : null,
+  ].filter(Boolean);
+  $("#sum").innerHTML = `<div class="stats">${stat(s.drops, "", "lần mất sóng")}${stat(tv, tu, "tổng thời gian mất")}${stat(lv, lu, "lần lâu nhất")}</div>
+    <hr class="rule"><dl class="dl">${rows.map(r => `<dt>${r[0]}</dt><dd>${r[1]}</dd>`).join("")}</dl>
+    <p class="note">Chỉ tính thời gian SimWatch đang ghi. Lúc máy ngủ sâu hoặc SimWatch tắt thì không đo được.</p>`;
+  renderDrops(s);
+  const y = kv.sys || {};
+  $("#sec-sys").hidden = !kv.sys;
+  // bad: số khác 0 là sự cố, đánh dấu bằng hình thoi đỏ cạnh nhãn
+  const tile = (n, label, bad) => `<div class="stat"><span class="stat__value">${n}</span><span class="stat__label">${bad && n > 0 ? '<span class="status is-bad">' + label + "</span>" : label}</span></div>`;
+  $("#sys").innerHTML = tile(y.phone, "lần com.android.phone khởi động lại", true) + tile(y.modem, "lần modem crash", true) + tile(y.simstate, "lần thẻ SIM đổi trạng thái", true)
+    + (y.boots == null ? "" : tile(y.boots, "lần máy khởi động lại", false));
+}
+function renderDrops(s) {
+  const all = s.list.slice().reverse(), list = S.more ? all : all.slice(0, 8);
+  $("#more").hidden = S.more || all.length <= 8;
+  if (!all.length) { $("#drops").innerHTML = '<p class="msg">Chưa ghi được lần mất sóng nào.</p>'; return; }
+  const max = Math.max(...list.map(d => d.sec), 60);
+  let last = "", html = "";
+  for (const d of list) {
+    const t = new Date(d.t * 1000), k = dayKey(t);
+    if (k !== last) { html += `<div class="daymark">${dayName(t)}</div>`; last = k; }
+    const open = d.flags.includes("o"), cut = d.flags.includes("c"), init = d.flags.includes("i");
+    const subs = [init ? "Đã mất sẵn khi SimWatch bắt đầu ghi" : "", cut ? d.note.charAt(0).toUpperCase() + d.note.slice(1) : "", d.cause === "phone_crash" ? "Ngay sau khi com.android.phone crash" : ""].filter(Boolean);
+    if (/^-?\d+$/.test(d.rsrp)) subs.unshift("RSRP " + minus(d.rsrp) + " dBm ngay trước đó");
+    html += `<div class="item"><span class="item__time">${hm(t)}<span class="item__tag">${esc(cellText(d.type, d.rat, d.ch, false))}</span></span><div class="item__main">
+      <div class="item__title"><b>${open ? "Đang mất, đã " : cut ? "Ít nhất " : ""}${dur(d.sec)}</b></div>
+      <div class="item__bar" style="width:${(d.sec / max * 100).toFixed(1)}%"></div>
+      ${subs.length ? `<div class="item__sub">${esc(subs.join(". "))}</div>` : ""}
+    </div></div>`;
+  }
+  $("#drops").innerHTML = html;
+}
+
+/* ---------- Nhật ký sự kiện ---------- */
+function sigOf(s) {
+  const m = /(?:(?:now|before):\s*)?(\S+)\s+(\S+)\s+rsrp=(\S+).*?ch=(-?\d+)/.exec(s || "");
+  if (!m) return "";
+  if (m[2] === "NONE") return "không bám ô nào";
+  return [cellText(m[2], m[1], +m[4], true), /^-?\d+$/.test(m[3]) ? minus(m[3]) + " dBm" : ""].filter(Boolean).join(" · ");
+}
+// một dòng events.log -> { kind, bad, title, sub }
+function describe(type, f) {
+  const d = (f[3] || "").trim();
+  let m;
+  if ((m = /^SLOT([01])_STATE$/.exec(type))) {
+    const p = /^(SIM\d) (\S+)\/(\S+) -> (\S+)\/(\S+)/.exec(d);
+    if (!p) return { kind: "loss", title: d };
+    const [, sim, ov, od, nv, nd] = p, now = sigOf(f[4]), before = sigOf(f[5]);
+    if (nv === "POWER_OFF") return { kind: "loss", title: sim + " tắt sóng" };
+    if (ov === "IN_SERVICE" && nv !== "IN_SERVICE") return { kind: "loss", bad: true, title: sim + " mất sóng", sub: !before ? "" : / NONE /.test(f[5] || "") ? "Trước đó đã không bám ô nào" : "Đang ở " + before };
+    if (ov !== "IN_SERVICE" && nv === "IN_SERVICE") return / NONE /.test(f[4] || "") ? { kind: "loss", title: sim + " báo có sóng nhưng chưa bám ô nào" } : { kind: "loss", title: sim + " có sóng lại", sub: now };
+    if (ov === nv && od !== nd) return { kind: "loss", title: sim + (nd === "IN_SERVICE" ? " có dữ liệu di động lại" : " mất dữ liệu di động"), sub: nd === "IN_SERVICE" ? now : before };
+    return { kind: "loss", title: `${sim} ${ov}/${od} sang ${nv}/${nd}` };
+  }
+  if (/^SLOT[01]_INIT$/.test(type)) return { kind: "loss", bad: true, title: d.split(" ")[0] + " đang mất sóng lúc bắt đầu ghi" };
+  if (/^SLOT[01]_RAT$/.test(type)) { m = /^(SIM\d) (\S+) -> (\S+)/.exec(d); return { kind: "rat", title: m ? `${m[1]} chuyển ${m[2]} sang ${m[3]}` : d, sub: sigOf(f[4]) }; }
+  if (/^IMS[01]_/.test(type)) { const i = d.indexOf(":"); return { kind: "ims", title: i > 0 ? d.slice(0, i) : d, sub: i > 0 ? d.slice(i + 1).trim() : "" }; }
+  if (/^VOPS[01]$/.test(type)) return { kind: "ims", title: d };
+  if (type === "PHONE_RESTART") return { kind: "loss", bad: true, title: "com.android.phone khởi động lại", sub: d };
+  if (type === "MODEM_CRASH") return { kind: "loss", bad: true, title: "Modem crash", sub: d };
+  if (type === "SIM_STATE") return { kind: "loss", title: "Thẻ SIM đổi trạng thái", sub: d };
+  if (type === "AIRPLANE") return { kind: "loss", title: /-> 1$/.test(d) ? "Bật chế độ máy bay" : "Tắt chế độ máy bay" };
+  if (type === "RESCAN") return { kind: "loss", title: "Ép SIM1 dò lại mạng", sub: d };
+  if (type === "START") return { kind: "loss", title: "SimWatch bắt đầu ghi", sub: /boot=new/.test(d) ? "Sau khi máy khởi động lại" : "" };
+  if (type === "STOP") return { kind: "loss", title: "SimWatch dừng ghi", sub: d === "manual" ? "Tắt bằng tay" : d };
+  if (type === "NOTE") return { kind: "loss", title: "Ghi chú", sub: d };
+  if (type === "SCREEN") return { kind: "screen", title: "Màn hình " + d.replace(" -> ", " sang ") };
+  return { kind: "other", title: type, sub: d };
+}
+function renderEvents() {
+  const want = S.ev, all = S.events.filter(e => want === "all" || e.kind === want), list = all.slice(0, S.evMore ? 150 : 25);
+  $("#evmore").hidden = S.evMore || all.length <= 25;
+  if (!list.length) { $("#events").innerHTML = `<p class="msg">${S.events.length ? "Không có sự kiện loại này trong 600 dòng log gần nhất." : "Chưa có dữ liệu."}</p>`; return; }
+  let last = "", html = "";
+  for (const e of list) {
+    const t = new Date(e.t * 1000), k = dayKey(t);
+    if (k !== last) { html += `<div class="daymark">${dayName(t)}</div>`; last = k; }
+    html += `<div class="item${e.bad ? " is-bad" : ""}"><span class="item__time">${hm(t)}:${pad(t.getSeconds())}</span><div class="item__main">
+      <div class="item__title"><b>${esc(e.title)}</b></div>${e.sub ? `<div class="item__sub">${esc(e.sub)}</div>` : ""}</div></div>`;
+  }
+  $("#events").innerHTML = html;
+}
+
+/* ---------- Tải dữ liệu ---------- */
+async function loadData() {
+  const stale = document.querySelectorAll("#sum, #drops, #events, #daychart");
+  stale.forEach(e => e.classList.add("is-stale"));
+  const r = await batch({ kv: SW + " summary kv", days: `ls ${OUT} 2>/dev/null | grep -E '^state_[0-9]{8}\\.csv$'`, ev: `tail -n 600 ${OUT}/events.log 2>/dev/null` });
+  S.kv = parseKv(r.kv);
+  S.events = r.ev.split("\n").map(l => { const f = l.split("|"); return f.length < 3 || !+f[0] ? null : Object.assign({ t: +f[0] }, describe(f[2], f)); }).filter(Boolean).reverse();
+  S.days = r.days.split("\n").map(l => (/\d{8}/.exec(l) || [])[0]).filter(Boolean).sort();
+  if (!S.day || !S.days.includes(S.day)) S.day = S.days[S.days.length - 1] || null;
+  renderSum(); renderEvents();
+  await loadDay();
+  stale.forEach(e => e.classList.remove("is-stale"));
+}
+async function refresh() {
+  const b = $("#refresh");
+  b.classList.add("is-busy"); b.disabled = true;
+  if (await loadNow()) await loadData();
+  b.classList.remove("is-busy"); b.disabled = false;
+}
+function say(text) { const m = $("#msg"); m.hidden = !text; m.textContent = text || ""; }
+
+/* ---------- Gắn sự kiện ---------- */
+function seg(el, onPick) {
+  [...el.children].forEach((b, i) => b.onclick = () => {
+    [...el.children].forEach((x, j) => x.setAttribute("aria-pressed", j === i));
+    el.style.setProperty("--i", i); onPick(i, b);
   });
 }
-const esc = s => s.replace(/[&<>]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[c]));
-async function refresh() {
-  const st = (await run(SW + " status")).out.trim();
-  const el = document.getElementById("status");
-  el.textContent = st; el.className = "st " + (st.startsWith("running") ? "run" : "stop");
-  document.getElementById("summary").textContent = (await run(SW + " summary")).out;
-  const ev = (await run("tail -n 50 /sdcard/SimWatch/events.log 2>/dev/null")).out.trim().split("\n").reverse();
-  document.getElementById("events").innerHTML = ev.map(l => {
-    const p = l.split("|"); if (p.length < 3) return esc(l);
-    const bad = /PHONE_RESTART|MODEM_CRASH|SIM_STATE|OUT_OF_SERVICE|EMERGENCY|POWER_OFF/.test(l);
-    return `<span class="${bad ? "ev-bad" : ""}">${esc(p[1].slice(5) + " " + p[2] + " " + (p[3] || ""))}</span>`;
-  }).join("\n");
-  const cur = (await run("cat /data/adb/simwatch/cur.txt 2>/dev/null")).out.trim().split("\n");
-  document.getElementById("now").innerHTML = cur.filter(Boolean).map(l => {
-    const [slot, v, d, rat, op, ch, em, t, p1, p2, p3, lv] = l.split("|");
-    return `<div><b>SIM${+slot + 1}</b> ${esc(op)}<br>${esc(v)}/${esc(d)}<br>${esc(rat)} ch ${esc(ch)}<br>${esc(t)} ${esc(p1)} / ${esc(p2)} / ${esc(p3)} (lvl ${esc(lv)})</div>`;
-  }).join("");
-}
-async function ctl(a) { document.getElementById("msg").textContent = (await run(SW + " " + a)).out; refresh(); }
-async function report() {
-  document.getElementById("msg").textContent = "Đang đóng gói…";
-  document.getElementById("msg").textContent = "Đã lưu: " + (await run(SW + " report")).out;
-}
+$("#back").innerHTML = ICON.back + "<span>K40S Fixes</span>";
+$("#back").hidden = !/simwatch\.html$/.test(location.pathname);
+$("#refresh").innerHTML = ICON.turn + "<span>Làm mới</span>";
+$("#dprev").innerHTML = ICON.back; $("#dnext").innerHTML = ICON.go;
+$("#refresh").onclick = refresh;
+seg($("#simpick"), i => { S.sim = i; S.more = false; renderDay(); renderSum(); });
+seg($("#evpick"), (i, b) => { S.ev = b.dataset.k; S.evMore = false; renderEvents(); });
+$("#evmore").onclick = () => { S.evMore = true; renderEvents(); };
+$("#more").onclick = () => { S.more = true; renderSum(); };
+$("#dprev").onclick = () => { S.day = S.days[S.days.indexOf(S.day) - 1]; loadDay(); };
+$("#dnext").onclick = () => { S.day = S.days[S.days.indexOf(S.day) + 1]; loadDay(); };
+$("#power").onchange = async e => {
+  const on = e.target.checked, el = $("#state");
+  e.target.disabled = true; el.className = "status is-wait"; el.textContent = on ? "Đang bật" : "Đang tắt";
+  await run(`${SW} ${on ? "start" : "stop"}`);
+  await refresh();
+};
+const plot = $("#dplot"), chart = $("#daychart");
+const colAt = e => { const r = plot.getBoundingClientRect(); return Math.floor((e.clientX - r.left) / r.width * 48); };
+plot.addEventListener("pointerdown", e => pickCol(colAt(e)));
+plot.addEventListener("pointermove", e => { if (e.pointerType === "mouse" || e.buttons) pickCol(colAt(e)); });
+plot.addEventListener("pointerleave", e => { if (e.pointerType === "mouse") pickCol(-1); });
+chart.addEventListener("keydown", e => {
+  if (e.key === "ArrowRight") { pickCol(S.pick < 0 ? 0 : S.pick + 1); e.preventDefault(); }
+  else if (e.key === "ArrowLeft") { pickCol(S.pick < 0 ? 47 : Math.max(0, S.pick - 1)); e.preventDefault(); }
+  else if (e.key === "Escape") pickCol(-1);
+});
+chart.addEventListener("blur", () => pickCol(-1));
+$("#report").onclick = async e => {
+  e.target.disabled = true; say("Đang đóng gói báo cáo.");
+  const r = await run(SW + " report");
+  say(r.code === 0 && r.out.trim() ? "Đã lưu báo cáo vào " + r.out.trim() : "Không xuất được báo cáo. " + (r.err || r.out));
+  e.target.disabled = false;
+};
+confirmAction($("#clearbox"), {
+  idle: "Xoá toàn bộ log", ask: "Xoá hết log", danger: true,
+  go: async () => {
+    const was = S.running;
+    await run(SW + " clear");
+    if (was) await run(SW + " start");
+    say(was ? "Đã xoá toàn bộ log. SimWatch đang ghi lại từ đầu." : "Đã xoá toàn bộ log.");
+    await refresh();
+  },
+});
+
 refresh();
+// phần "Sóng hiện tại" tự cập nhật theo nhịp ghi của SimWatch khi trang đang mở
+setInterval(() => { if (!document.hidden && !$("#refresh").disabled) loadNow(); }, 10000);
 </script>
 </body>
 </html>
